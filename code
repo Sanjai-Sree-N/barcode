@@ -1,0 +1,121 @@
+import subprocess
+import mysql.connector
+import sys
+import os
+
+class BarcodeRecognition:
+    def __init__(self):
+        self.known_barcodes = set()
+        self.db_connection = None
+        self.db_cursor = None
+
+    def connect_to_database(self):
+
+        host = 'localhost'
+        username = 'root'
+        password = '123456'
+        database = 'product'
+
+        try:
+            self.db_connection = mysql.connector.connect(
+                host=host,
+                user=username,
+                password=password,
+                database=database
+            )
+            self.db_cursor = self.db_connection.cursor(dictionary=True)
+            print("Connected to the database.")
+        except mysql.connector.Error as err:
+            print(f"Error connecting to MySQL database: {err}")
+            sys.exit()
+
+    def fetch_barcode_data(self, barcode_data):
+
+        try:
+            self.db_cursor.execute(
+                """SELECT product_name, order_no, product_origin, packing_date, 
+                   expiry_date, loat_no 
+                   FROM med WHERE barcode_id = %s""", (barcode_data,))
+            return self.db_cursor.fetchone()
+        except mysql.connector.Error as err:
+            print(f"Database query error: {err}")
+            return None
+
+    def scan_barcode_with_zbarcam(self):
+
+        try:
+
+            zbarcam_path = r"C:\Program Files (x86)\ZBar\bin\zbarcam.bat"
+
+            # Check if zbarcam exists
+            if not os.path.exists(zbarcam_path):
+                print(f"zbarcam not found at {zbarcam_path}. Please check the installation.")
+                return
+
+            # Start the zbarcam process
+            process = subprocess.Popen([zbarcam_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       universal_newlines=True)
+
+            print("zbarcam is running. Please scan a barcode...")
+
+            # Capture the barcode data from zbarcam's stdout
+            while True:
+                output = process.stdout.readline().strip()  # Read one line of output
+                if output:
+                    self.process_barcode(output)
+
+                # Exit when zbarcam is closed
+                if process.poll() is not None:
+                    break
+
+        except KeyboardInterrupt:
+            print("Exiting the scanner...")
+            if 'process' in locals():
+                process.terminate()  # Terminate the process
+
+        except Exception as e:
+            print(f"An error occurred: {e}")
+
+        finally:
+            if 'process' in locals():
+                process.stdout.close()
+                process.stderr.close()
+                process.wait()  # Ensure the process has completed before exiting
+            self.close_database()
+
+    def process_barcode(self, barcode_data):
+        """Process the scanned barcode data."""
+        # Filter valid barcode data
+        # Example of valid barcode: PK201020230025
+        if barcode_data.startswith("CODE-128:") or barcode_data.startswith("QR-Code:"):
+            barcode_data = barcode_data.split(":")[-1].strip()  # Extract the barcode from the output
+
+        # Process each detected barcode only once
+        if barcode_data not in self.known_barcodes:
+            self.known_barcodes.add(barcode_data)
+
+            # Query the database for the detected barcode
+            result = self.fetch_barcode_data(barcode_data)
+
+            if result:
+                print(f"\nDetected barcode: {barcode_data}\n")
+                print("Product Details:")
+                print("-" * 50)
+                for key, value in result.items():
+                    print(f"{key}: {value}")
+                print("-" * 50)
+            else:
+                print(f"No match found for barcode: {barcode_data}")
+
+    def close_database(self):
+        """Close the database connection."""
+        if self.db_cursor:
+            self.db_cursor.close()
+        if self.db_connection:
+            self.db_connection.close()
+        print("Database connection closed.")
+
+if __name__ == "__main__":
+    br = BarcodeRecognition()
+    br.connect_to_database()  # Connect to the database before starting the scanner
+    br.scan_barcode_with_zbarcam()
